@@ -1,4 +1,5 @@
-"创建大模型客户端，封装文本调用"
+"""统一的大模型客户端。"""
+
 from typing import Any
 
 import openai
@@ -6,45 +7,53 @@ from openai import OpenAI
 
 from stage0.config import settings
 
+
 def create_client() -> OpenAI:
-    client_options: dict[str,Any]={
-        'api_key':settings.api_key,
-        "timeout":30.0,
-        "max_retries":2,
+    """
+    创建统一模型客户端。
+
+    OpenAI 和 Ollama 都通过 OpenAI-compatible 接口调用。
+    """
+
+    client_options: dict[str, Any] = {
+        "api_key": settings.api_key,
+        "base_url": settings.base_url,
+        "timeout": 120.0,
+        "max_retries": 2,
     }
-    
-    if settings.base_url:
-        client_options["base_url"]=settings.base_url
 
     return OpenAI(**client_options)
 
-client=create_client()
 
-def chat(messages:list[dict[str,str]]) -> str:
+client = create_client()
+
+
+def chat(
+    messages: list[dict[str, str]],
+    temperature: float = 0.2,
+) -> str:
     """
-    调用 Chat Completions API。
+    调用大模型完成对话。
 
     Args:
-        messages: 包含 system、user、assistant 消息的列表。
+        messages: 对话消息列表。
+        temperature: 生成随机性。
 
     Returns:
         模型生成的文本。
-
-    Raises:
-        RuntimeError: 模型未返回文本。
-        OpenAI SDK 异常: 网络、鉴权、限流等问题。
     """
-    
-    completion=client.chat.completions.create(
+
+    completion = client.chat.completions.create(
         model=settings.model,
         messages=messages,
+        temperature=temperature,
     )
-    
-    content=completion.choices[0].message.content
-    
+
+    content = completion.choices[0].message.content
+
     if not content:
-        raise RuntimeError("模型调用成功，但无返回内容")
-    
+        raise RuntimeError("模型调用成功，但没有返回文本内容。")
+
     return content.strip()
 
 
@@ -52,22 +61,40 @@ def explain_api_error(error: Exception) -> str:
     """把常见 API 异常转换成容易理解的提示。"""
 
     if isinstance(error, openai.AuthenticationError):
+        if settings.provider == "ollama":
+            return (
+                "Ollama 接口返回鉴权异常，请检查 "
+                "OLLAMA_BASE_URL 是否填写正确。"
+            )
+
         return "API 鉴权失败，请检查 OPENAI_API_KEY。"
 
     if isinstance(error, openai.PermissionDeniedError):
-        return "当前 API Key 没有调用该模型或接口的权限。"
+        return "当前服务拒绝访问该模型。"
 
     if isinstance(error, openai.RateLimitError):
-        return "请求触发 429 限流，请检查调用频率、账户额度或代理服务限制。"
+        return "请求触发限流，请检查调用频率或远程账户额度。"
 
     if isinstance(error, openai.APITimeoutError):
-        return "模型请求超时，请检查网络、模型响应速度或 timeout 设置。"
+        return (
+            f"{settings.provider} 模型请求超时。"
+            "本地模型可能仍在加载，或者模型生成速度较慢。"
+        )
 
     if isinstance(error, openai.APIConnectionError):
-        return "无法连接模型服务，请检查网络和 OPENAI_BASE_URL。"
+        if settings.provider == "ollama":
+            return (
+                "无法连接 Ollama。请确认 Ollama 已启动，"
+                "并检查 OLLAMA_BASE_URL。"
+            )
+
+        return "无法连接远程模型服务，请检查网络和 OPENAI_BASE_URL。"
 
     if isinstance(error, openai.NotFoundError):
-        return "接口或模型不存在，请检查 OPENAI_BASE_URL 和 OPENAI_MODEL。"
+        return (
+            f"找不到模型或接口。当前模型：{settings.model}，"
+            f"当前地址：{settings.base_url}"
+        )
 
     if isinstance(error, openai.APIStatusError):
         return (
